@@ -1,12 +1,19 @@
-#!/data/data/com.termux/files/usr/bin/bash
-
-export PATH="/data/data/com.termux/files/usr/bin:$PATH"
-
+#!/usr/bin/env bash
 set -euo pipefail
 
 # Configuration
 RELEASE="noble"
-ARCH="arm64"
+
+# Auto-detect architecture
+DETECTED_ARCH=$(uname -m)
+if [[ "$DETECTED_ARCH" == "x86_64" ]]; then
+    ARCH="amd64"
+elif [[ "$DETECTED_ARCH" == "aarch64" || "$DETECTED_ARCH" == "arm64" ]]; then
+    ARCH="arm64"
+else
+    ARCH="arm64" # Default fallback
+fi
+
 IMAGE_FILE="${RELEASE}-server-cloudimg-${ARCH}.img"
 IMAGE_SIZE="50G"
 MOUNT_POINT="root"

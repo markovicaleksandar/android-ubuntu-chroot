@@ -60,6 +60,9 @@ log() {
     # Launch the chroot script
     if [ -f "$CHROOT_SCRIPT" ]; then
         log "Launching chroot script"
+        export WORK_DIR="/data/ubuntu"
+        export PATH="/data/data/com.termux/files/usr/bin:$PATH"
+        export RESOLV_CONF="/data/data/com.termux/files/usr/etc/resolv.conf"
         /data/data/com.termux/files/usr/bin/bash "$CHROOT_SCRIPT" -v
         log "Chroot script exited with code $?"
     else

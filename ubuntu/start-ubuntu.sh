@@ -1,14 +1,20 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
-export PATH="/data/data/com.termux/files/usr/bin:$PATH"
 
-UBUNTU_DIR="/data/ubuntu"
-CHROOT_DIR="$UBUNTU_DIR/root"
-LOG_FILE="/data/ubuntu/chroot.log"
+# Verify root privileges
+if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: This script must be run as root (use sudo/su)" >&2
+    exit 1
+fi
+
+# Variables parsed from command line or env
+WORK_DIR="${WORK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+CHROOT_DIR="${CHROOT_DIR:-$WORK_DIR/root}"
+LOG_FILE="${LOG_FILE:-$WORK_DIR/chroot.log}"
 VERBOSE=false
 INTERACTIVE=false
 COMMAND=""
-GITHUB_USERNAME="username"
+
 
 # ============================================================================
 # LOGGING FUNCTIONS
@@ -60,10 +66,10 @@ safe_mount() {
 setup_mounts() {
     log "Setting up chroot mounts..."
     
-    local resolv_conf_path="/data/data/com.termux/files/usr/etc/resolv.conf"
+    local resolv_conf_path="${RESOLV_CONF:-/etc/resolv.conf}"
     
     # Mount ubuntu first
-    cd "$UBUNTU_DIR"
+    cd "$WORK_DIR"
     bash mount-ubuntu.sh $($VERBOSE && echo "-v")
     
     # Essential mounts
@@ -74,15 +80,13 @@ setup_mounts() {
     safe_mount /dev/shm "$CHROOT_DIR/dev/shm" tmpfs
     
     # DNS resolution - force overwrite with working resolv.conf
-    rm -f "$CHROOT_DIR/etc/resolv.conf"
-    cp "$resolv_conf_path" "$CHROOT_DIR/etc/resolv.conf"
-    chmod 644 "$CHROOT_DIR/etc/resolv.conf"
-    log "Copied resolv.conf from Termux"
-    
-    # Optional: Android storage access
-    if [[ -d /sdcard ]]; then
-        mkdir -p "$CHROOT_DIR/mnt/sdcard"
-        safe_mount /sdcard "$CHROOT_DIR/mnt/sdcard"
+    if [[ -f "$resolv_conf_path" ]]; then
+        rm -f "$CHROOT_DIR/etc/resolv.conf"
+        cp "$resolv_conf_path" "$CHROOT_DIR/etc/resolv.conf"
+        chmod 644 "$CHROOT_DIR/etc/resolv.conf"
+        log "Copied resolv.conf from host ($resolv_conf_path)"
+    else
+        log "WARNING: resolv.conf not found at $resolv_conf_path, DNS resolution inside chroot may fail"
     fi
     
     log "All mounts complete"
@@ -102,7 +106,6 @@ cleanup_mounts() {
     fi
     
     local mounts=(
-        "$CHROOT_DIR/mnt/sdcard"
         "$CHROOT_DIR/dev/shm"
         "$CHROOT_DIR/dev/pts"
         "$CHROOT_DIR/dev"
@@ -119,7 +122,7 @@ cleanup_mounts() {
     done
     
     # Unmount ubuntu image
-    cd "$UBUNTU_DIR"
+    cd "$WORK_DIR"
     bash mount-ubuntu.sh -u $($VERBOSE && echo "-v")
     log "Unmounted ubuntu image"
 }
@@ -225,7 +228,6 @@ set_ubuntu_password() {
     in_chroot "
         if id ubuntu &>/dev/null; then
             echo 'ubuntu:ubuntu' | chpasswd
-            sudo -u ubuntu ssh-import-id gh:$GITHUB_USERNAME
         else
             echo 'WARNING: ubuntu user does not exist'
         fi
@@ -245,6 +247,7 @@ Usage: ${0##*/} [OPTIONS]
 Setup and enter Ubuntu chroot environment
 
 OPTIONS:
+    -d, --dir DIR        Working directory containing the chroot [default: script's directory]
     -c COMMAND           Run command inside chroot
     -i, --interactive    Enter interactive bash shell
     -k, --kill           Stop sshd and unmount
@@ -263,6 +266,7 @@ EOF
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            -d|--dir) WORK_DIR="$2"; shift 2 ;;
             -c) COMMAND="$2"; shift 2 ;;
             -i|--interactive) INTERACTIVE=true; shift ;;
             -k|--kill) cleanup_mounts; exit 0 ;;
@@ -276,7 +280,6 @@ parse_args() {
 main() {
     parse_args "$@"
     
-    
     # Disable auto-fail if interactive mode requested
     if $INTERACTIVE; then
         set +e
@@ -288,9 +291,17 @@ main() {
     # Do all setup
     setup_mounts
     set_hostname
-    run_cloud_init
+    
+    # Run cloud-init and set password only on the first boot
+    if [[ ! -f "$CHROOT_DIR/var/lib/cloud/instance/boot-finished" ]]; then
+        log "First boot detected. Running initialization..."
+        run_cloud_init
+        set_ubuntu_password
+    else
+        log "Chroot environment already initialized. Skipping user configuration."
+    fi
+    
     setup_and_start_sshd
-    set_ubuntu_password
     
     log "Chroot setup complete"
     
